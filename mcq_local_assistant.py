@@ -53,14 +53,34 @@ def answer_label(answer):
     match = re.match(r'^\s*\(?([A-Za-z])', answer or '')
     return match.group(1).upper() if match else None
 
-def expand_answer(answer, transcription):
-    if not answer or not re.fullmatch(r'\s*\(?[A-Za-z]\)?\s*', answer):
-        return answer
-    label = answer_label(answer)
+def strip_label(text):
+    text = re.sub(r'^\s*\(?[A-Za-z]\)?[\).:\-]?\s*', '', text)
+    return re.sub(r'\s+', ' ', text).strip().lower().rstrip('.')
+
+def option_line(transcription, label):
     for line in transcription.splitlines():
         if answer_label(line) == label and line.strip():
             return line.strip()
-    return answer
+    return None
+
+def resolve_label(answer, transcription):
+    """Map a model's answer to an option label, by letter or by matching option text."""
+    if not isinstance(answer, str) or not answer.strip(): return None
+    lines = [line for line in transcription.splitlines() if answer_label(line)]
+    lab = answer_label(answer)
+    if lab:
+        for line in lines:
+            if answer_label(line) == lab:
+                rest, opt = strip_label(answer), strip_label(line)
+                return lab if (not rest or not opt or rest in opt or opt in rest) else None
+        return None
+    a = strip_label(answer)
+    if a:
+        for line in lines:
+            opt = strip_label(line)
+            if opt and (a in opt or opt in a):
+                return answer_label(line)
+    return None
 
 def ollama(prompt, system, image_b64=None, model=None):
     payload = {'model': model or (MODEL if image_b64 else TEXT_MODEL), 'system': system, 'prompt': prompt, 'stream': False, 'format': 'json', 'options': {'temperature': 0, 'num_ctx': 4096}}
@@ -185,14 +205,23 @@ class Overlay:
             if not transcription or raw.get('complete') is False:
                 GLib.idle_add(self.show_result, {'status': 'uncertain', 'answer': None, 'reasoning': '', 'transcription': transcription, 'concerns': 'Could not read the question and every option.'})
                 return
-            first = normalized(ollama(SOLVE_PROMPT + transcription, SOLVER_SYSTEM), transcription)
-            if first['status'] == 'verified':
-                second = normalized(ollama(VERIFY_PROMPT + transcription, VERIFY_SYSTEM), transcription)
-                if second['status'] == 'verified' and answer_label(second['answer']) == answer_label(first['answer']):
-                    first['answer'] = expand_answer(first['answer'], transcription)
-                else:
-                    first = {'status': 'uncertain', 'answer': None, 'reasoning': '', 'transcription': transcription, 'concerns': 'The two local verification passes did not agree.'}
-            GLib.idle_add(self.show_result, first)
+            solver = normalized(ollama(SOLVE_PROMPT + transcription, SOLVER_SYSTEM), transcription)
+            checker = normalized(ollama(VERIFY_PROMPT + transcription, VERIFY_SYSTEM), transcription)
+            lab1 = resolve_label(solver['answer'], transcription) if solver['status'] == 'verified' else None
+            lab2 = resolve_label(checker['answer'], transcription) if checker['status'] == 'verified' else None
+            final = None
+            if lab1 and lab1 == lab2:
+                final = {'status': 'verified', 'answer': option_line(transcription, lab1) or solver['answer'], 'reasoning': solver['reasoning'], 'transcription': transcription, 'concerns': ''}
+            else:
+                arbiter = normalized(ollama(VERIFY_PROMPT + transcription, VERIFY_SYSTEM, model=MODEL), transcription)
+                lab3 = resolve_label(arbiter['answer'], transcription) if arbiter['status'] == 'verified' else None
+                for lab, vote in ((lab1, solver), (lab2, checker)):
+                    if lab3 and lab3 == lab:
+                        final = {'status': 'verified', 'answer': option_line(transcription, lab) or vote['answer'], 'reasoning': vote['reasoning'], 'transcription': transcription, 'concerns': ''}
+                        break
+            if final is None:
+                final = {'status': 'uncertain', 'answer': None, 'reasoning': '', 'transcription': transcription, 'concerns': 'The local verification passes did not agree.'}
+            GLib.idle_add(self.show_result, final)
         except Exception as exc:
             GLib.idle_add(self.show_error, str(exc))
 
