@@ -63,7 +63,7 @@ def expand_answer(answer, transcription):
     return answer
 
 def ollama(prompt, system, image_b64=None, model=None):
-    payload = {'model': model or (MODEL if image_b64 else TEXT_MODEL), 'system': system, 'prompt': prompt, 'stream': False, 'format': 'json', 'options': {'temperature': 0, 'num_ctx': 8192}}
+    payload = {'model': model or (MODEL if image_b64 else TEXT_MODEL), 'system': system, 'prompt': prompt, 'stream': False, 'format': 'json', 'options': {'temperature': 0, 'num_ctx': 4096}}
     if image_b64: payload['images'] = [image_b64]
     request = urllib.request.Request(f'{OLLAMA_URL}/api/generate', data=json.dumps(payload).encode(), headers={'Content-Type':'application/json'})
     try:
