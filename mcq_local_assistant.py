@@ -22,6 +22,7 @@ SOLVER_SYSTEM = '''You solve multiple-choice questions. Reason briefly about eac
 SOLVE_PROMPT = 'Solve this multiple-choice question. Consider each option before deciding.\n\n'
 VERIFY_SYSTEM = '''You double-check multiple-choice questions. Work out the correct option entirely on your own, step by step, ignoring any answers you may have seen elsewhere. Return ONLY JSON with exactly these keys, in this order: reasoning (one or two concise sentences comparing the options), answer (the exact option label and text, or null), status (verified whenever you can establish an answer, otherwise uncertain), concerns (empty string or a concise limitation). Evaluate "All of the above" and "None of the above" options literally like any other option. You may use general knowledge. Never claim external sources were checked.'''
 VERIFY_PROMPT = 'Double-check this multiple-choice question. Work out the correct option yourself.\n\n'
+FREE_SOLVE_SYSTEM = '''You solve multiple-choice questions. Think step by step: evaluate every option briefly and explicitly, then decide. End your response with a final line exactly of the form: Final answer: X'''
 CSS = b'''
 #mcq-box { background-color: rgba(18, 28, 45, 0.93); border-radius: 9px; padding: 8px 14px; }
 #mcq-label { color: white; font-size: 13px; font-weight: 500; }
@@ -82,15 +83,49 @@ def resolve_label(answer, transcription):
                 return answer_label(line)
     return None
 
-def ollama(prompt, system, image_b64=None, model=None):
-    payload = {'model': model or (MODEL if image_b64 else TEXT_MODEL), 'system': system, 'prompt': prompt, 'stream': False, 'format': 'json', 'options': {'temperature': 0, 'num_ctx': 4096}}
+def ollama(prompt, system, image_b64=None, model=None, raw=False, temperature=0, num_predict=None):
+    options = {'temperature': temperature, 'num_ctx': 4096}
+    if num_predict: options['num_predict'] = num_predict
+    payload = {'model': model or (MODEL if image_b64 else TEXT_MODEL), 'system': system, 'prompt': prompt, 'stream': False, 'options': options}
+    if not raw: payload['format'] = 'json'
     if image_b64: payload['images'] = [image_b64]
     request = urllib.request.Request(f'{OLLAMA_URL}/api/generate', data=json.dumps(payload).encode(), headers={'Content-Type':'application/json'})
     try:
-        with urllib.request.urlopen(request, timeout=180) as response: body = json.loads(response.read())
+        with urllib.request.urlopen(request, timeout=300) as response: body = json.loads(response.read())
     except urllib.error.URLError as exc: raise RuntimeError(f'Cannot reach local Ollama at {OLLAMA_URL}.') from exc
     if body.get('error'): raise RuntimeError(str(body['error']))
-    return parse_json(body.get('response', ''))
+    text = body.get('response', '')
+    return text if raw else parse_json(text)
+
+def free_vote(transcription, model):
+    text = ollama(transcription, FREE_SOLVE_SYSTEM, model=model, raw=True, temperature=0.6, num_predict=640)
+    match = re.findall(r'Final answer:\s*\(?([A-Za-z])', text)
+    return match[-1].upper() if match else None
+
+def solve_mcq(transcription):
+    """Three-pass arbiter first; free-form vote tiebreak when passes disagree."""
+    solver = normalized(ollama(SOLVE_PROMPT + transcription, SOLVER_SYSTEM), transcription)
+    checker = normalized(ollama(VERIFY_PROMPT + transcription, VERIFY_SYSTEM), transcription)
+    lab1 = resolve_label(solver['answer'], transcription) if solver['status'] == 'verified' else None
+    lab2 = resolve_label(checker['answer'], transcription) if checker['status'] == 'verified' else None
+    if lab1 and lab1 == lab2:
+        return {'status': 'verified', 'answer': option_line(transcription, lab1) or solver['answer'], 'reasoning': solver['reasoning'], 'transcription': transcription, 'concerns': ''}
+    arbiter = normalized(ollama(VERIFY_PROMPT + transcription, VERIFY_SYSTEM, model=MODEL), transcription)
+    lab3 = resolve_label(arbiter['answer'], transcription) if arbiter['status'] == 'verified' else None
+    for lab, vote in ((lab1, solver), (lab2, checker)):
+        if lab3 and lab3 == lab:
+            return {'status': 'verified', 'answer': option_line(transcription, lab) or vote['answer'], 'reasoning': vote['reasoning'], 'transcription': transcription, 'concerns': ''}
+    votes = [free_vote(transcription, TEXT_MODEL) for _ in range(2)] + [free_vote(transcription, MODEL) for _ in range(2)]
+    votes = [v for v in votes if v]
+    if votes:
+        counts = {}
+        for v in votes: counts[v] = counts.get(v, 0) + 1
+        best, top = max(counts.items(), key=lambda kv: kv[1])
+        if top >= 3 and top > len(votes) - top:
+            line = option_line(transcription, best)
+            if line:
+                return {'status': 'verified', 'answer': line, 'reasoning': 'Reached by extended local vote.', 'transcription': transcription, 'concerns': ''}
+    return {'status': 'uncertain', 'answer': None, 'reasoning': '', 'transcription': transcription, 'concerns': 'The local verification passes did not agree.'}
 
 def capture_screen():
     with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as output: path = Path(output.name)
@@ -205,23 +240,7 @@ class Overlay:
             if not transcription or raw.get('complete') is False:
                 GLib.idle_add(self.show_result, {'status': 'uncertain', 'answer': None, 'reasoning': '', 'transcription': transcription, 'concerns': 'Could not read the question and every option.'})
                 return
-            solver = normalized(ollama(SOLVE_PROMPT + transcription, SOLVER_SYSTEM), transcription)
-            checker = normalized(ollama(VERIFY_PROMPT + transcription, VERIFY_SYSTEM), transcription)
-            lab1 = resolve_label(solver['answer'], transcription) if solver['status'] == 'verified' else None
-            lab2 = resolve_label(checker['answer'], transcription) if checker['status'] == 'verified' else None
-            final = None
-            if lab1 and lab1 == lab2:
-                final = {'status': 'verified', 'answer': option_line(transcription, lab1) or solver['answer'], 'reasoning': solver['reasoning'], 'transcription': transcription, 'concerns': ''}
-            else:
-                arbiter = normalized(ollama(VERIFY_PROMPT + transcription, VERIFY_SYSTEM, model=MODEL), transcription)
-                lab3 = resolve_label(arbiter['answer'], transcription) if arbiter['status'] == 'verified' else None
-                for lab, vote in ((lab1, solver), (lab2, checker)):
-                    if lab3 and lab3 == lab:
-                        final = {'status': 'verified', 'answer': option_line(transcription, lab) or vote['answer'], 'reasoning': vote['reasoning'], 'transcription': transcription, 'concerns': ''}
-                        break
-            if final is None:
-                final = {'status': 'uncertain', 'answer': None, 'reasoning': '', 'transcription': transcription, 'concerns': 'The local verification passes did not agree.'}
-            GLib.idle_add(self.show_result, final)
+            GLib.idle_add(self.show_result, solve_mcq(transcription))
         except Exception as exc:
             GLib.idle_add(self.show_error, str(exc))
 
