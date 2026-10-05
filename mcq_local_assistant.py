@@ -14,7 +14,7 @@ except ImportError:
 
 APP_NAME = 'Local MCQ Assistant'
 MODEL = os.getenv('MCQ_VISION_MODEL', 'qwen2.5vl:3b')
-TEXT_MODEL = os.getenv('MCQ_TEXT_MODEL', 'gemma3:4b')
+TEXT_MODEL = os.getenv('MCQ_TEXT_MODEL', 'qwen3:4b-instruct')
 OLLAMA_URL = os.getenv('MCQ_OLLAMA_URL', 'http://127.0.0.1:11434')
 TRANSCRIBE_SYSTEM = '''You transcribe multiple-choice questions from screenshots. Return ONLY JSON with exactly these keys, in this order: transcription (the question and ALL its visible options, transcribed exactly and completely, nothing else), complete (true only if the question and every option are fully readable). Do not answer the question. Do not invent missing text.'''
 TRANSCRIBE_PROMPT = 'Read this full-screen image. Locate the multiple-choice question (the one nearest the center if several are visible). Transcribe the question and every visible option exactly. Ignore sidebars, navigation, chat history, and the overlay control.'

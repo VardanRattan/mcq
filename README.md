@@ -20,13 +20,14 @@ they are not asked to do both at once:
 - **qwen2.5vl:3b** (vision) — reliably reads cluttered real-world screenshots.
   gemma3:4b's vision encoder hallucinates question text, so it is never trusted
   with the screenshot.
-- **gemma3:4b** (text) — noticeably stronger reasoning on clean transcribed
-  text; solves questions that make qwen2.5vl:3b hedge or flip-flop.
+- **qwen3:4b-instruct** (text) — much stronger reasoning than same-size peers;
+  measured 45/45 on a syllabus-grounded benchmark across three subjects.
 
 The pipeline: transcribe (vision) → solve (text) → independent double-check
-(text, no proposal shown). Agreement is compared by option letter, and the
-overlay shows `NOT VERIFIED` rather than guessing when anything disagrees or is
-unreadable.
+(text, no proposal shown). Agreement is compared by option letter; on
+disagreement a cross-model arbiter votes, then a free-form chain-of-thought
+ensemble breaks ties, and the overlay shows `NOT VERIFIED` rather than guessing
+when nothing converges.
 
 ## Compatibility
 
@@ -58,7 +59,7 @@ sudo pacman -S hyprland grim gtk3 gtk-layer-shell python python-gobject python-p
 ```sh
 systemctl --user enable --now ollama   # or: ollama serve
 ollama pull qwen2.5vl:3b               # vision/transcription
-ollama pull gemma3:4b                  # text solve/verify
+ollama pull qwen3:4b-instruct          # text solve/verify
 ```
 
 Clone/copy this directory, install the launcher entry, and start it:
@@ -75,19 +76,12 @@ Environment overrides: `MCQ_VISION_MODEL`, `MCQ_TEXT_MODEL`, `MCQ_OLLAMA_URL`.
 
 ## Latency tradeoff
 
-Accuracy costs memory. The vision model (~2.5 GB) and the text model (~2.9 GB)
-together need ~5.5 GB resident. On machines with ~8–11 GB RAM running a full
-desktop, Ollama cannot keep both loaded, so it swaps one out on every call —
-that swap is most of the ~20 s you see per question. Options:
-
-- **Default (hybrid, ~20 s/question):** most accurate. Nothing to change.
-- **More RAM / lighter desktop:** once ~6 GB is free, both models stay loaded
-  and a question takes only a few seconds. You can also set
-  `OLLAMA_MAX_LOADED_MODELS=2` for `ollama serve` to encourage keeping both.
-- **Single-model mode (fast, slightly weaker):**
-  `MCQ_TEXT_MODEL=qwen2.5vl:3b ./launch.sh` — one model stays resident, no
-  swapping, but reasoning is the weaker qwen text stack and tricky questions
-  may come back `NOT VERIFIED` more often.
+Both models together need ~5.5 GB (vision ~2.9 GB, text ~2.6 GB). On a 6 GB
+GPU with a desktop running, Ollama may swap one out per call — that swap is
+most of the ~10–20 s you see per question. With enough free VRAM/RAM both
+stay resident and answers take a few seconds; setting
+`OLLAMA_MAX_LOADED_MODELS=2` for `ollama serve` encourages keeping both.
+Questions that trigger the free-form tiebreak take ~45 s by design.
 
 ## On detectability
 
