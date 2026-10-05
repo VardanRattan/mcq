@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Local MCQ Assistant
+Comment=Full-screen local vision MCQ overlay
+Exec=/home/vr/dev/q/launch.sh
+Icon=dialog-information
+Terminal=false
+Categories=Education;Utility;
+Keywords=MCQ;study;OCR;local;AI;
+StartupNotify=false
