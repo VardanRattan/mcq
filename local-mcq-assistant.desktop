@@ -2,7 +2,7 @@
 Type=Application
 Name=Local MCQ Assistant
 Comment=Full-screen local vision MCQ overlay
-Exec=/home/vr/dev/q/launch.sh
+Exec=sh -c 'if [ -x "$HOME/dev/q/launch.sh" ]; then exec "$HOME/dev/q/launch.sh"; else exec launch.sh; fi'
 Icon=dialog-information
 Terminal=false
 Categories=Education;Utility;
